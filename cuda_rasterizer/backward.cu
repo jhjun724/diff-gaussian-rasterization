@@ -401,7 +401,7 @@ __global__ void __launch_bounds__(BLOCK_X * BLOCK_Y)
 renderCUDA(
 	const uint2* __restrict__ ranges,
 	const uint32_t* __restrict__ point_list,
-	int W, int H, bool render_features,
+	int W, int H, int F, bool render_features,
 	const float* __restrict__ bg_color,
 	const float2* __restrict__ points_xy_image,
 	const float4* __restrict__ conic_opacity,
@@ -419,8 +419,9 @@ renderCUDA(
 	float* __restrict__ dL_dcolors,
 	__half* __restrict__ dL_ddistill_feats)
 {
-	// Per CUDA documentation, only dynamically allocated shared memory supports >48kb per thread block.
-	__shared__ __half gradient_buffer[FEATURE_SHARED_SIZE * NUM_FEAT_CHANNELS];
+	// Dynamically allocated shared memory for feature gradient buffer
+	extern __shared__ char shared_mem_dynamic[];
+	__half* gradient_buffer = reinterpret_cast<__half*>(shared_mem_dynamic);
 	// We rasterize again. Compute necessary block info.
 	auto block = cg::this_thread_block();
 	const uint32_t horizontal_blocks = (W + BLOCK_X - 1) / BLOCK_X;
@@ -457,14 +458,15 @@ renderCUDA(
 
 	float accum_rec[C] = { 0 };
 	float dL_dpixel[C];
-	__half dL_dfeat[NUM_FEAT_CHANNELS] = { __float2half(0.0f) };
+	__half dL_dfeat[MAX_FEAT_CHANNELS];
+	for (int i = 0; i < F; i++) dL_dfeat[i] = __float2half(0.0f);
 	float dL_depth;
 	float dL_dT;  // Gradient w.r.t. final transparency T
 	float accum_depth_rec = 0;
 	if (inside) {
 		for (int i = 0; i < C; i++)
 			dL_dpixel[i] = dL_dpixels[i * H * W + pix_id];
-		for (int i = 0; i < NUM_FEAT_CHANNELS; i++)
+		for (int i = 0; i < F; i++)
 			dL_dfeat[i] = dL_dfeats[i * H * W + pix_id];
 		dL_depth = dL_ddepths[pix_id];
 		// Opacity output is (1 - T), so dL/dT = -dL/dopacity_out
@@ -539,8 +541,8 @@ renderCUDA(
 		for (int j = 0; j < min(BLOCK_SIZE, toDo); j += FEATURE_SHARED_SIZE) {
 			if (render_features) {
 				if (block.thread_rank() < FEATURE_SHARED_SIZE) {
-					for (int ch = 0; ch < NUM_FEAT_CHANNELS; ch++) {
-						gradient_buffer[block.thread_rank() * NUM_FEAT_CHANNELS + ch] = __float2half(0.0f);
+					for (int ch = 0; ch < F; ch++) {
+						gradient_buffer[block.thread_rank() * F + ch] = __float2half(0.0f);
 					}
 					gaussian_use_flags[block.thread_rank()] = 0;
 				}
@@ -590,12 +592,12 @@ renderCUDA(
 				}
 				gaussian_use_flags[k - j] = 1;
 				if (render_features) {
-					const int start_idx = block.thread_rank() % (NUM_FEAT_CHANNELS - 1);
+					const int start_idx = block.thread_rank() % (F - 1);
 					int ch_idx = start_idx + 1;
 					while (ch_idx != start_idx) {
 						__half feat_grad = __hmul(__float2half(dchannel_dcolor), dL_dfeat[ch_idx]);
-						atomicAdd((__half*)(&(gradient_buffer[(k - j) * NUM_FEAT_CHANNELS + ch_idx])), feat_grad);
-						if (ch_idx == NUM_FEAT_CHANNELS - 1) {
+						atomicAdd((__half*)(&(gradient_buffer[(k - j) * F + ch_idx])), feat_grad);
+						if (ch_idx == F - 1) {
 							ch_idx = 0;
 						}
 						else {
@@ -607,13 +609,13 @@ renderCUDA(
 				accum_depth_rec = last_alpha * last_depth + (1.f - last_alpha) * accum_depth_rec;
 				last_depth = c_d;
 				dL_dalpha += (c_d - accum_depth_rec) * dL_depth;
-				// for (int ch = 0; ch < NUM_FEAT_CHANNELS; ch++) {  // NUM_FEAT_CHANNELS = 768
+				// for (int ch = 0; ch < F; ch++) {  // F = 768
 				// 	// same op but no atomic
-				// 	// __hfma(__float2half(dchannel_dcolor), dL_dfeat[ch], gradient_buffer[(k - j) * NUM_FEAT_CHANNELS + ch]);
+				// 	// __hfma(__float2half(dchannel_dcolor), dL_dfeat[ch], gradient_buffer[(k - j) * F + ch]);
 
 				// 	// atmoic op; slow
 				// 	__half feat_grad = __hmul(__float2half(dchannel_dcolor), dL_dfeat[ch]);
-				// 	atomicAdd((__half*)(&(gradient_buffer[(k - j) * NUM_FEAT_CHANNELS + ch])), feat_grad);
+				// 	atomicAdd((__half*)(&(gradient_buffer[(k - j) * F + ch])), feat_grad);
 				// }
 				dL_dalpha *= T;
 
@@ -656,8 +658,8 @@ renderCUDA(
 			if (render_features) {
 				if (block.thread_rank() < FEATURE_SHARED_SIZE) {
 					if (gaussian_use_flags[block.thread_rank()] == 1) {
-						for (int ch = 0; ch < NUM_FEAT_CHANNELS; ch++) {
-							atomicAdd((__half*)(&(dL_ddistill_feats[collected_id[j + block.thread_rank()] * NUM_FEAT_CHANNELS + ch])), gradient_buffer[block.thread_rank() * NUM_FEAT_CHANNELS + ch]);
+						for (int ch = 0; ch < F; ch++) {
+							atomicAdd((__half*)(&(dL_ddistill_feats[collected_id[j + block.thread_rank()] * F + ch])), gradient_buffer[block.thread_rank() * F + ch]);
 						}
 					}
 				}
@@ -736,7 +738,7 @@ void BACKWARD::render(
 	const dim3 grid, const dim3 block,
 	const uint2* ranges,
 	const uint32_t* point_list,
-	int W, int H, bool render_features,
+	int W, int H, int F, bool render_features,
 	const float* bg_color,
 	const float2* means2D,
 	const float4* conic_opacity,
@@ -754,10 +756,11 @@ void BACKWARD::render(
 	float* dL_dcolors,
 	__half* dL_ddistill_feats)
 {
-	renderCUDA<NUM_COLOR_CHANNELS> << <grid, block >> >(
+	size_t shared_size = FEATURE_SHARED_SIZE * F * sizeof(__half);
+	renderCUDA<NUM_COLOR_CHANNELS> << <grid, block, shared_size >> >(
 		ranges,
 		point_list,
-		W, H, render_features,
+		W, H, F, render_features,
 		bg_color,
 		means2D,
 		conic_opacity,

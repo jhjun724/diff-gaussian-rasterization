@@ -263,7 +263,7 @@ __global__ void __launch_bounds__(BLOCK_X * BLOCK_Y)
 renderCUDA(
 	const uint2* __restrict__ ranges,
 	const uint32_t* __restrict__ point_list,
-	int W, int H, bool render_features, bool render_gaussian_idx,
+	int W, int H, int F, bool render_features, bool render_gaussian_idx,
 	const float2* __restrict__ points_xy_image,
 	const float* __restrict__ features,
 	const __half* __restrict__ distill_feats,
@@ -314,7 +314,8 @@ renderCUDA(
 	uint32_t last_contributor = 0;
 	float C[CHANNELS] = { 0 };
 
-	__half distill_C[NUM_FEAT_CHANNELS] = { __float2half(0.0f) };
+	__half distill_C[MAX_FEAT_CHANNELS];
+	for (int ch = 0; ch < F; ch++) distill_C[ch] = __float2half(0.0f);
 	uint8_t rendered_gaussian_counter = 0;
 
 	float D = 0.0f;
@@ -374,8 +375,8 @@ renderCUDA(
 			__half acc_constant = __float2half(alpha * T);
 			
 			if (render_features) {
-				for (int ch = 0; ch < NUM_FEAT_CHANNELS; ch++) {
-					distill_C[ch] = __hfma(acc_constant, distill_feats[collected_id[j] * NUM_FEAT_CHANNELS + ch], distill_C[ch]);
+				for (int ch = 0; ch < F; ch++) {
+					distill_C[ch] = __hfma(acc_constant, distill_feats[collected_id[j] * F + ch], distill_C[ch]);
 				}
 			}
 
@@ -404,8 +405,8 @@ renderCUDA(
 		for (int ch = 0; ch < CHANNELS; ch++)
 			out_color[ch * H * W + pix_id] = C[ch] + T * bg_color[ch];
 		if (render_features) {
-			for (int ch = 0; ch < NUM_FEAT_CHANNELS; ch++)
-				out_feat[pix_id * NUM_FEAT_CHANNELS + ch] = distill_C[ch];  // background feat is default 0
+			for (int ch = 0; ch < F; ch++)
+				out_feat[pix_id * F + ch] = distill_C[ch];  // background feat is default 0
 		}
 		out_depth[pix_id] = D;
 		out_opacity[pix_id] = 1.0f - T;  // Rendered opacity is 1 - final_T
@@ -416,7 +417,7 @@ void FORWARD::render(
 	const dim3 grid, dim3 block,
 	const uint2* ranges,
 	const uint32_t* point_list,
-	int W, int H, bool render_features, bool render_gaussian_idx,
+	int W, int H, int F, bool render_features, bool render_gaussian_idx,
 	const float2* means2D,
 	const float* colors,
 	const __half* distill_feats,
@@ -434,7 +435,7 @@ void FORWARD::render(
 	renderCUDA<NUM_COLOR_CHANNELS> << <grid, block >> > (
 		ranges,
 		point_list,
-		W, H, render_features, render_gaussian_idx,
+		W, H, F, render_features, render_gaussian_idx,
 		means2D,
 		colors,
 		distill_feats,

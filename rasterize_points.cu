@@ -64,6 +64,12 @@ RasterizeGaussiansCUDA(
   const int P = means3D.size(0);
   const int H = image_height;
   const int W = image_width;
+  const int F = distill_feats.dim() >= 2 ? distill_feats.size(1) : 0;
+
+  if (F > MAX_FEAT_CHANNELS) {
+    AT_ERROR("Feature channels (", F, ") exceeds MAX_FEAT_CHANNELS (", MAX_FEAT_CHANNELS, "). "
+             "Increase MAX_FEAT_CHANNELS in cuda_rasterizer/config.h and rebuild.");
+  }
 
   auto int_opts = means3D.options().dtype(torch::kInt32);
   auto float_opts = means3D.options().dtype(torch::kFloat32);
@@ -83,7 +89,7 @@ RasterizeGaussiansCUDA(
   std::function<char*(size_t)> binningFunc = resizeFunctional(binningBuffer);
   std::function<char*(size_t)> imgFunc = resizeFunctional(imgBuffer);
 
-  torch::Tensor out_feat = torch::full({H, W, NUM_FEAT_CHANNELS}, 0.0, fp16_opts);
+  torch::Tensor out_feat = torch::full({H, W, F}, 0.0, fp16_opts);
 
   torch::Tensor out_gaussian_idx = torch::empty({0}, int_opts);
   if (render_gaussian_idx) {
@@ -105,7 +111,7 @@ RasterizeGaussiansCUDA(
 		imgFunc,
 	    P, degree, M,
 		background.contiguous().data<float>(),
-		W, H, render_features, render_gaussian_idx,
+		W, H, F, render_features, render_gaussian_idx,
 		means3D.contiguous().data<float>(),
 		sh.contiguous().data_ptr<float>(),
 		colors.contiguous().data<float>(),
@@ -166,21 +172,27 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   const int P = means3D.size(0);
   const int H = dL_dout_color.size(1);
   const int W = dL_dout_color.size(2);
+  const int F = dL_dout_feat.dim() >= 1 ? dL_dout_feat.size(0) : 0;
+
+  if (F > MAX_FEAT_CHANNELS) {
+    AT_ERROR("Feature channels (", F, ") exceeds MAX_FEAT_CHANNELS (", MAX_FEAT_CHANNELS, "). "
+             "Increase MAX_FEAT_CHANNELS in cuda_rasterizer/config.h and rebuild.");
+  }
 
   auto int_opts = means3D.options().dtype(torch::kInt32);
   auto float_opts = means3D.options().dtype(torch::kFloat32);
   auto fp16_opts = means3D.options().dtype(torch::kFloat16);
-  
+
   int M = 0;
   if(sh.size(0) != 0)
-  {	
+  {
 	M = sh.size(1);
   }
 
   torch::Tensor dL_dmeans3D = torch::zeros({P, 3}, means3D.options());
   torch::Tensor dL_dmeans2D = torch::zeros({P, 3}, means3D.options());
   torch::Tensor dL_dcolors = torch::zeros({P, NUM_COLOR_CHANNELS}, means3D.options());
-  torch::Tensor dL_ddistill_feats = torch::zeros({P, NUM_FEAT_CHANNELS}, fp16_opts);
+  torch::Tensor dL_ddistill_feats = torch::zeros({P, F}, fp16_opts);
   torch::Tensor dL_dconic = torch::zeros({P, 2, 2}, means3D.options());
   torch::Tensor dL_dopacity = torch::zeros({P, 1}, means3D.options());
   torch::Tensor dL_dcov3D = torch::zeros({P, 6}, means3D.options());
@@ -192,7 +204,7 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   {
 	  CudaRasterizer::Rasterizer::backward(P, degree, M, R,
 	  background.contiguous().data<float>(),
-	  W, H, render_features,
+	  W, H, F, render_features,
 	  means3D.contiguous().data<float>(),
 	  sh.contiguous().data<float>(),
 	  colors.contiguous().data<float>(),

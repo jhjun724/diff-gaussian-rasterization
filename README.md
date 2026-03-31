@@ -1,7 +1,10 @@
 # Differential Gaussian Rasterization
 
 Used as the rasterization engine for the paper "3D Gaussian Splatting for Real-Time Rendering of Radiance Fields".
-Add opacity field from "Feature Splatting: Language-Driven Physics-Based Scene Synthesis and Editing"
+
+Add opacity field from "Feature Splatting: Language-Driven Physics-Based Scene Synthesis and Editing".
+
+Support flexible NUM_FEAT_CHANNELS. 
 
 <section class="section" id="BibTeX">
   <div class="container is-max-desktop content">

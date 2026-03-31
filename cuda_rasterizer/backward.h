@@ -25,7 +25,7 @@ namespace BACKWARD
 		const dim3 grid, dim3 block,
 		const uint2* ranges,
 		const uint32_t* point_list,
-		int W, int H, bool render_features,
+		int W, int H, int F, bool render_features,
 		const float* bg_color,
 		const float2* means2D,
 		const float4* conic_opacity,

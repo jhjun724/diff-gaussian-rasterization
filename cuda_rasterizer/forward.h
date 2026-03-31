@@ -53,7 +53,7 @@ namespace FORWARD
 		const dim3 grid, dim3 block,
 		const uint2* ranges,
 		const uint32_t* point_list,
-		int W, int H, bool render_features, bool render_gaussian_idx,
+		int W, int H, int F, bool render_features, bool render_gaussian_idx,
 		const float2* points_xy_image,
 		const float* features,
 		const __half* distill_feats,
